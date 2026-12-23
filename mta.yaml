@@ -1,0 +1,110 @@
+_schema-version: 3.3.0
+ID: expense-sentinel
+version: 1.0.0
+description: "ExpenseSentinel - employee expense claims with automatic policy audit, MCP tools and an AI audit assistant on SAP CAP"
+parameters:
+  enable-parallel-deployments: true
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npx cds build --production
+        # the Fiori apps ship inside the srv module (CAP serves ./app statically). Upgrade path: HTML5 Application Repository + Work Zone.
+        - node -e "for (const d of ['claims-ui', 'audit-ui', 'common']) require('fs').cpSync('app/'+d, 'gen/srv/app/'+d, {recursive:true})"
+modules:
+  - name: expense-sentinel-srv
+    type: nodejs
+    path: gen/srv
+    parameters:
+      instances: 1
+      buildpack: nodejs_buildpack
+    build-parameters:
+      builder: npm-ci
+    provides:
+      - name: srv-api # required by consumers of CAP services (e.g. approuter)
+        properties:
+          srv-url: ${default-url}
+    requires:
+      - name: expense-sentinel-auth
+      - name: expense-sentinel-db
+      - name: expense-sentinel-destination
+
+  - name: expense-sentinel-db-deployer
+    type: hdb
+    path: gen/db
+    parameters:
+      buildpack: nodejs_buildpack
+    requires:
+      - name: expense-sentinel-db
+  - name: expense-sentinel
+    type: approuter.nodejs
+    path: .deploy/app-router
+    parameters:
+      keep-existing-routes: true
+      disk-quota: 256M
+      memory: 256M
+    requires:
+      - name: srv-api
+        group: destinations
+        properties:
+          name: srv-api # must be used in xs-app.json as well
+          url: ~{srv-url}
+          forwardAuthToken: true
+      - name: expense-sentinel-auth
+      - name: expense-sentinel-destination
+    provides:
+      - name: app-api
+        properties:
+          app-protocol: ${protocol}
+          app-uri: ${default-uri}
+
+resources:
+  - name: expense-sentinel-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: ./xs-security.json
+      config:
+        xsappname: expense-sentinel-${org}-${space}
+        tenant-mode: dedicated
+        oauth2-configuration:
+          credential-types:
+            - "binding-secret"
+            - "x509"
+          redirect-uris:
+            - https://*~{app-api/app-uri}/**
+        role-collections:
+          - name: 'Employee (expense-sentinel ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.Employee'
+          - name: 'Manager (expense-sentinel ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.Manager'
+          - name: 'FinanceOfficer (expense-sentinel ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.FinanceOfficer'
+          - name: 'Auditor (expense-sentinel ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.Auditor'
+          - name: 'Administrator (expense-sentinel ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.Administrator'
+    requires:
+      - name: app-api
+  - name: expense-sentinel-db
+    type: com.sap.xs.hdi-container
+    parameters:
+      service: hana
+      service-plan: hdi-shared
+  - name: expense-sentinel-destination
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: destination
+      service-plan: lite

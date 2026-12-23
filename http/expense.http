@@ -1,0 +1,61 @@
+### VS Code "REST Client" file. Users: alice, bob, carol, dave, erin, frank, admin (password = name)
+@host = http://localhost:4004
+
+### US-01 create a claim as alice
+POST {{host}}/odata/v4/claims/ExpenseClaims
+Authorization: Basic YWxpY2U6YWxpY2U=
+Content-Type: application/json
+
+{ "title": "Taxi to client", "purpose": "Customer visit",
+  "items": [{ "category_ID": "c1000000-0000-4000-8000-000000000004", "expenseDate": "2026-10-01", "merchant": "City Cabs", "amount": 400 }] }
+
+### US-02 my claims (alice sees only hers)
+GET {{host}}/odata/v4/claims/ExpenseClaims?$select=claimNo,title,status,auditStatus,totalAmount
+Authorization: Basic YWxpY2U6YWxpY2U=
+
+### US-03 approve as bob
+POST {{host}}/odata/v4/claims/ExpenseClaims(b1000000-0000-4000-8000-000000000001)/ClaimService.approveClaim
+Authorization: Basic Ym9iOmJvYg==
+Content-Type: application/json
+
+{ "comment": "Customer visit confirmed" }
+
+### US-04 pay as carol
+POST {{host}}/odata/v4/claims/ExpenseClaims(b1000000-0000-4000-8000-000000000001)/ClaimService.payClaim
+Authorization: Basic Y2Fyb2w6Y2Fyb2w=
+Content-Type: application/json
+
+{}
+
+### US-05 synchronise the card feed as carol (start `npm run mock:cards` first)
+POST {{host}}/odata/v4/claims/syncCardFeed
+Authorization: Basic Y2Fyb2w6Y2Fyb2w=
+Content-Type: application/json
+
+{}
+
+### US-06 audit a claim as dave
+POST {{host}}/odata/v4/audit/auditClaim
+Authorization: Basic ZGF2ZTpkYXZl
+Content-Type: application/json
+
+{ "claimNo": "EX-2026-0002" }
+
+### US-08 findings of a claim as dave
+GET {{host}}/odata/v4/audit/claimFindings(claimNo='EX-2026-0002')
+Authorization: Basic ZGF2ZTpkYXZl
+
+### US-09 risk scores for October as dave
+POST {{host}}/odata/v4/audit/computeRiskScores
+Authorization: Basic ZGF2ZTpkYXZl
+Content-Type: application/json
+
+{ "period": "2026-10" }
+
+### US-10 MCP: list tools as bob (streamable HTTP)
+POST {{host}}/mcp/expense-mcp
+Authorization: Basic Ym9iOmJvYg==
+Accept: application/json, text/event-stream
+Content-Type: application/json
+
+{ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }
