@@ -11,12 +11,7 @@ const A = '/odata/v4/audit', C = '/odata/v4/claims'
 const CAT = n => `c1000000-0000-4000-8000-${String(n).padStart(12, '0')}`       // 1 TRAVEL, 2 HOTEL, 3 MEALS, 4 TAXI, 5 OFFICE, 6 GIFT
 const rejects = (p, re) => assert.rejects(p, e => re.test(`${e.code} ${e.message} ${JSON.stringify(e.response?.data ?? '')}`))
 const audit = (claimNo, user = dave) => POST(`${A}/auditClaim`, { claimNo }, user)
-// Until US-08 adds the claimFindings read model, read the violations written by the engine directly.
-const findings = async (claimNo) => {
-  const { ExpenseClaims, PolicyViolations } = cds.entities('expense')
-  const claim = await SELECT.one.from(ExpenseClaims).where({ claimNo })
-  return claim ? SELECT.from(PolicyViolations).where({ claim_ID: claim.ID }) : []
-}
+const findings = async (claimNo, user = dave) => (await GET(`${A}/claimFindings(claimNo='${claimNo}')`, user)).data.value
 
 // Sprint 0: proves the shared model and seed data load. Each story appends its describe() blocks below.
 describe('Sprint 0 foundation', () => {
@@ -49,30 +44,9 @@ describe('US-06 expense policy and audit engine', () => {
     assert.equal(ok.auditStatus, 'CLEAN'); assert.equal(ok.blocking, 0)
   })
   it('a submitted claim is audited automatically in the same transaction (seam 1)', async () => {
-    // Developer 1's US-01 handler emits ClaimSubmitted on POST ExpenseClaims. Until US-01 is
-    // merged, emit the same event inside a transaction that inserts the claim and its item.
-    const db = cds.entities('expense')
-    const claims = await cds.connect.to('ClaimService')
-    const claimNo = 'EX-2026-0099'
-    await cds.tx({ user: new cds.User({ id: 'alice', roles: ['Employee'] }) }, async () => {
-      await INSERT.into(db.ExpenseClaims).entries({
-        claimNo, title: 'Client lunch',
-        employee_ID: 'e1000000-0000-4000-8000-000000000001',
-        department_ID: 'd1000000-0000-4000-8000-000000000001',
-        approver_ID: 'e1000000-0000-4000-8000-000000000002',
-        status: 'SUBMITTED', submittedOn: '2026-10-15', currency_code: 'INR', totalAmount: 3000
-      })
-      const { ID } = await SELECT.one.from(db.ExpenseClaims).where({ claimNo })
-      await INSERT.into(db.ExpenseItems).entries({
-        claim_ID: ID, itemNo: 10, category_ID: CAT(3), expenseDate: '2026-10-14',
-        merchant: 'Taj Cafe', amount: 3000, hasReceipt: false
-      })
-      await claims.emit('ClaimSubmitted', { claimNo })
-    })
-    const { data: claim } = await GET(`${C}/ExpenseClaims?$filter=claimNo eq '${claimNo}'`, alice)
-    assert.equal(claim.value.length, 1)
-    assert.equal(claim.value[0].auditStatus, 'FLAGGED')
-    const rules = (await findings(claimNo)).map(f => `${f.rule}:${f.severity}`)
+    const { data: claim } = await POST(`${C}/ExpenseClaims`, { title: 'Client lunch', items: [{ category_ID: CAT(3), expenseDate: '2026-10-14', merchant: 'Taj Cafe', amount: 3000 }] }, alice)
+    assert.equal((await GET(`${C}/ExpenseClaims(${claim.ID})`, alice)).data.auditStatus, 'FLAGGED')
+    const rules = (await findings(claim.claimNo)).map(f => `${f.rule}:${f.severity}`)
     assert.ok(rules.includes('MISSING_RECEIPT:BLOCK') && rules.includes('OVER_LIMIT:WARN'), rules.join())
   })
   it('only auditors run the engine by hand; an unknown claim is 404', async () => {
@@ -83,5 +57,93 @@ describe('US-06 expense policy and audit engine', () => {
     const before = (await findings('EX-2026-0002')).length
     await audit('EX-2026-0002')
     assert.equal((await findings('EX-2026-0002')).length, before)
+  })
+})
+
+describe('US-07 anomaly detection in the engine', () => {
+  it('claim 5 repeats the hotel stay of claim 1: duplicate, blocking', async () => {
+    const r = (await audit('EX-2026-0005')).data
+    assert.equal(r.auditStatus, 'FLAGGED'); assert.equal(r.blocking, 1)
+    assert.ok((await findings('EX-2026-0005')).some(f => f.rule === 'DUPLICATE' && /EX-2026-0001/.test(f.message)))
+    assert.ok(!(await findings('EX-2026-0001')).some(f => f.rule === 'DUPLICATE'))      // only the later claim is flagged
+  })
+  it('a card statement with a different amount is flagged (card feed seam)', async () => {
+    await cds.run(UPDATE('expense.ExpenseItems').set({ cardTxn_ID: 'f1000000-0000-4000-8000-000000000002' }).where({ ID: 'a1000000-0000-4000-8000-000000000005' }))   // 4 500 claimed, 18 000 on the card
+    await audit('EX-2026-0002')
+    assert.ok((await findings('EX-2026-0002')).some(f => f.rule === 'CARD_MISMATCH'))
+    await cds.run(UPDATE('expense.ExpenseItems').set({ cardTxn_ID: null }).where({ ID: 'a1000000-0000-4000-8000-000000000005' }))
+  })
+  it('round amounts are informational and do not flag a claim on their own', async () => {
+    const f = await findings('EX-2026-0001')
+    assert.ok(f.some(x => x.rule === 'ROUND_AMOUNT' && x.severity === 'INFO'))
+    assert.equal((await GET(`${C}/ExpenseClaims(b1000000-0000-4000-8000-000000000001)`, bob)).data.auditStatus, 'CLEAN')
+  })
+})
+
+describe('US-08 auditor review queue', () => {
+  const open = async () => (await GET(`${A}/PolicyViolations?$filter=status eq 'OPEN' and severity eq 'BLOCK'`, dave)).data.value
+  it('only auditors review; a reason is mandatory', async () => {
+    const v = (await open())[0]
+    await rejects(POST(`${A}/PolicyViolations(${v.ID})/AuditService.waive`, { reason: 'ok to waive' }, bob), /403/)
+    await rejects(POST(`${A}/PolicyViolations(${v.ID})/AuditService.waive`, { reason: '  ' }, dave), /reason/)
+  })
+  it('the manager is blocked by a duplicate until the auditor decides (seam 2, end to end)', async () => {
+    await rejects(POST(`${C}/ExpenseClaims(b1000000-0000-4000-8000-000000000005)/ClaimService.approveClaim`, {}, bob), /DUPLICATE/)
+    const dup = (await open()).find(v => v.rule === 'DUPLICATE')
+    const { data } = await POST(`${A}/PolicyViolations(${dup.ID})/AuditService.waive`, { reason: 'Second booking was a different night' }, dave)
+    assert.equal(data.status, 'WAIVED'); assert.equal(data.reviewer, 'dave')
+    assert.equal((await POST(`${C}/ExpenseClaims(b1000000-0000-4000-8000-000000000005)/ClaimService.approveClaim`, {}, bob)).data.status, 'APPROVED')
+  })
+  it('a decided violation cannot be decided again', async () => {
+    const waived = (await GET(`${A}/PolicyViolations?$filter=status eq 'WAIVED'`, dave)).data.value[0]
+    await rejects(POST(`${A}/PolicyViolations(${waived.ID})/AuditService.confirm`, { reason: 'changed my mind' }, dave), /already WAIVED/)
+  })
+  const live = async claimID => (await GET(`${A}/PolicyViolations?$filter=status eq 'OPEN' and severity ne 'INFO'`, dave)).data.value.filter(v => v.claim_ID === claimID)
+  const status = async claimID => (await GET(`${C}/ExpenseClaims(${claimID})`, dave)).data.auditStatus
+  it('waiving every live finding turns the claim clean', async () => {
+    const claim2 = 'b1000000-0000-4000-8000-000000000002';
+    await audit('EX-2026-0002')                                                       // recalculate: two blocking findings and one warning
+    const vs = await live(claim2)
+    assert.equal(vs.length, 3)
+    for (const v of vs) { assert.equal(await status(claim2), 'FLAGGED'); await POST(`${A}/PolicyViolations(${v.ID})/AuditService.waive`, { reason: 'Approved by the CFO in advance' }, dave) }
+    assert.equal(await status(claim2), 'CLEAN')
+  })
+  it('a confirmed finding keeps the claim flagged', async () => {
+    const { data: claim } = await POST(`${C}/ExpenseClaims`, { title: 'Team dinner', items: [{ category_ID: CAT(3), expenseDate: '2026-10-14', merchant: 'Bukhara', amount: 5100, hasReceipt: true }] }, alice)
+    const [v] = await live(claim.ID)
+    await POST(`${A}/PolicyViolations(${v.ID})/AuditService.confirm`, { reason: 'Policy breach confirmed with the manager' }, dave)
+    assert.equal(await status(claim.ID), 'FLAGGED')
+  })
+  it('claimFindings is sorted with blocking findings first and closed to employees', async () => {
+    const f = await findings('EX-2026-0002')
+    assert.equal(f[0].severity, 'BLOCK')
+    await rejects(GET(`${A}/claimFindings(claimNo='EX-2026-0002')`, alice), /403/)
+  })
+})
+
+describe('US-09 risk scores and analytics', () => {
+  it('validates the period and the role', async () => {
+    await rejects(POST(`${A}/computeRiskScores`, { period: '2026-13' }, dave), /2026-10/)
+    await rejects(POST(`${A}/computeRiskScores`, { period: '2026-10' }, bob), /403/)
+  })
+  it('scores employees from their open findings', async () => {
+    await cds.run(DELETE.from('expense.PolicyViolations'))                          // start from a clean slate, then audit again
+    for (const no of ['EX-2026-0001', 'EX-2026-0002', 'EX-2026-0005']) await audit(no)
+    assert.equal((await POST(`${A}/computeRiskScores`, { period: '2026-10' }, dave)).data.value, 2)
+    const erin = (await GET(`${A}/employeeRisk(userId='erin')`, dave)).data
+    assert.equal(erin.score, 100); assert.equal(erin.level, 'HIGH'); assert.equal(erin.claims, 1)
+    const alice = (await GET(`${A}/employeeRisk(userId='alice')`, dave)).data
+    assert.equal(alice.score, 48); assert.equal(alice.level, 'MEDIUM'); assert.equal(alice.claims, 2)
+  })
+  it('topRiskEmployees ranks by score; employeeRisk is closed to employees', async () => {
+    const top = (await GET(`${A}/topRiskEmployees(limit=1)`, bob)).data.value
+    assert.deepEqual(top.map(t => t.employee), ['Erin Shah'])
+    await rejects(GET(`${A}/employeeRisk(userId='alice')`, alice), /403/)
+    await rejects(GET(`${A}/employeeRisk(userId='frank')`, dave), /No risk score/)
+  })
+  it('spendByCategory sums spend per category and counts flagged items', async () => {
+    const rows = (await GET(`${A}/spendByCategory()`, carol)).data.value
+    assert.ok(rows.every((r, i) => i === 0 || Number(rows[i - 1].amount) >= Number(r.amount)))     // largest first
+    assert.ok(rows.find(r => r.category === 'MEALS').flaggedItems >= 1)
   })
 })
