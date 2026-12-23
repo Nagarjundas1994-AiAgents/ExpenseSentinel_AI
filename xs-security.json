@@ -1,0 +1,17 @@
+{
+  "scopes": [
+    { "name": "$XSAPPNAME.Employee", "description": "Employee" },
+    { "name": "$XSAPPNAME.Manager", "description": "Manager" },
+    { "name": "$XSAPPNAME.FinanceOfficer", "description": "FinanceOfficer" },
+    { "name": "$XSAPPNAME.Auditor", "description": "Auditor" },
+    { "name": "$XSAPPNAME.Administrator", "description": "Administrator" }
+  ],
+  "attributes": [],
+  "role-templates": [
+    { "name": "Employee", "description": "generated", "scope-references": ["$XSAPPNAME.Employee"], "attribute-references": [] },
+    { "name": "Manager", "description": "generated", "scope-references": ["$XSAPPNAME.Manager"], "attribute-references": [] },
+    { "name": "FinanceOfficer", "description": "generated", "scope-references": ["$XSAPPNAME.FinanceOfficer"], "attribute-references": [] },
+    { "name": "Auditor", "description": "generated", "scope-references": ["$XSAPPNAME.Auditor"], "attribute-references": [] },
+    { "name": "Administrator", "description": "generated", "scope-references": ["$XSAPPNAME.Administrator"], "attribute-references": [] }
+  ]
+}

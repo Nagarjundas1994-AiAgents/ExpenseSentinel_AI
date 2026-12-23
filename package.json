@@ -1,0 +1,113 @@
+{
+  "name": "expense-sentinel",
+  "version": "1.0.0",
+  "description": "ExpenseSentinel - employee expense claims with automatic policy audit, MCP tools and an AI audit assistant on SAP CAP",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "cds-serve",
+    "watch": "cds watch",
+    "mock:cards": "node mocks/card-provider-mock.js",
+    "test": "node --test --test-concurrency=1 test/*/*.test.js",
+    "test:claims": "node --test test/claims/*.test.js",
+    "test:audit": "node --test test/audit/*.test.js",
+    "test:integrations": "node --test test/integrations/*.test.js",
+    "test:agents": "node --test test/agents/*.test.js"
+  },
+  "dependencies": {
+    "@cap-js/agents": "^0.9.10",
+    "@cap-js/hana": "^3",
+    "@cap-js/mcp": "^1.5.0",
+    "@sap/cds": "^10",
+    "@sap/xssec": "^4"
+  },
+  "devDependencies": {
+    "@cap-js/cds-test": "^1.0.2",
+    "@cap-js/sqlite": "^3",
+    "@sap/cds-dk": "^10"
+  },
+  "cds": {
+    "requires": {
+      "auth": {
+        "kind": "mocked",
+        "users": {
+          "alice": {
+            "password": "alice",
+            "roles": [
+              "Employee"
+            ]
+          },
+          "bob": {
+            "password": "bob",
+            "roles": [
+              "Employee",
+              "Manager"
+            ]
+          },
+          "carol": {
+            "password": "carol",
+            "roles": [
+              "FinanceOfficer"
+            ]
+          },
+          "dave": {
+            "password": "dave",
+            "roles": [
+              "Auditor"
+            ]
+          },
+          "erin": {
+            "password": "erin",
+            "roles": [
+              "Employee"
+            ]
+          },
+          "frank": {
+            "password": "frank",
+            "roles": [
+              "Employee",
+              "Manager"
+            ]
+          },
+          "admin": {
+            "password": "admin",
+            "roles": [
+              "Administrator"
+            ]
+          },
+          "nobody": {
+            "password": "nobody",
+            "roles": []
+          }
+        }
+      },
+      "[production]": {
+        "auth": {
+          "kind": "xsuaa"
+        }
+      },
+      "destinations": true,
+      "CardProvider": {
+        "kind": "rest",
+        "credentials": {
+          "url": "http://localhost:4010"
+        },
+        "[production]": {
+          "credentials": {
+            "destination": "CARD_PROVIDER"
+          }
+        }
+      },
+      "llm": {
+        "kind": "llm-mock",
+        "[production]": {
+          "kind": "aicore/sonnet"
+        }
+      }
+    },
+    "mcp": {
+      "autowire": false,
+      "per_action_tool": true
+    }
+  }
+}
