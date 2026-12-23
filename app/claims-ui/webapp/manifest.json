@@ -1,0 +1,89 @@
+{
+  "_version": "1.59.0",
+  "sap.app": {
+    "id": "expense.claims",
+    "type": "application",
+    "title": "Expense Claims",
+    "applicationVersion": {
+      "version": "1.0.0"
+    },
+    "dataSources": {
+      "mainService": {
+        "uri": "/odata/v4/claims/",
+        "type": "OData",
+        "settings": {
+          "odataVersion": "4.0"
+        }
+      }
+    }
+  },
+  "sap.ui5": {
+    "dependencies": {
+      "minUI5Version": "1.120.0",
+      "libs": {
+        "sap.m": {},
+        "sap.ui.core": {},
+        "sap.fe.templates": {}
+      }
+    },
+    "models": {
+      "": {
+        "dataSource": "mainService",
+        "preload": true,
+        "settings": {
+          "operationMode": "Server",
+          "autoExpandSelect": true,
+          "earlyRequests": true
+        }
+      }
+    },
+    "routing": {
+      "routes": [
+        {
+          "pattern": ":?query:",
+          "name": "ExpenseClaimsList",
+          "target": "ExpenseClaimsList"
+        },
+        {
+          "pattern": "ExpenseClaims({key}):?query:",
+          "name": "ExpenseClaimsObjectPage",
+          "target": "ExpenseClaimsObjectPage"
+        }
+      ],
+      "targets": {
+        "ExpenseClaimsList": {
+          "type": "Component",
+          "id": "ExpenseClaimsList",
+          "name": "sap.fe.templates.ListReport",
+          "options": {
+            "settings": {
+              "contextPath": "/ExpenseClaims",
+              "initialLoad": "Enabled",
+              "navigation": {
+                "ExpenseClaims": {
+                  "detail": {
+                    "route": "ExpenseClaimsObjectPage"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ExpenseClaimsObjectPage": {
+          "type": "Component",
+          "id": "ExpenseClaimsObjectPage",
+          "name": "sap.fe.templates.ObjectPage",
+          "options": {
+            "settings": {
+              "contextPath": "/ExpenseClaims"
+            }
+          }
+        }
+      }
+    }
+  },
+  "sap.fiori": {
+    "registrationIds": [],
+    "archeType": "transactional"
+  }
+}
